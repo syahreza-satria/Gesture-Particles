@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ultimate Gesture Particles</title>
+    <style>
+      :root {
+        --glass: rgba(0, 0, 0, 0.4);
+        --border: rgba(255, 255, 255, 0.1);
+        --accent: #00ff88;
+      }
+
+      body {
+        margin: 0;
+        overflow: hidden;
+        background-color: #000;
+        font-family: "Inter", sans-serif;
+        color: white;
+      }
+
+      #canvas-container {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 1;
+      }
+
+      #webcam {
+        display: none;
+      }
+
+      #ui-layer {
+        position: absolute;
+        top: 20px;
+        left: 20px;
+        z-index: 10;
+        pointer-events: none;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .panel {
+        background: var(--glass);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border: 1px solid var(--border);
+        padding: 20px;
+        border-radius: 16px;
+        width: 280px;
+        pointer-events: auto;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+      }
+
+      h1 {
+        font-size: 12px;
+        letter-spacing: 2px;
+        text-transform: uppercase;
+        margin: 0 0 15px 0;
+        color: rgba(255, 255, 255, 0.5);
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 8px;
+      }
+
+      .gesture-card {
+        background: rgba(255, 255, 255, 0.05);
+        border-radius: 12px;
+        padding: 15px;
+        text-align: center;
+        border: 1px solid var(--border);
+        margin-bottom: 15px;
+      }
+
+      .gesture-icon {
+        font-size: 40px;
+        display: block;
+        margin-bottom: 5px;
+        text-shadow: 0 0 20px rgba(255, 255, 255, 0.5);
+      }
+      .gesture-name {
+        font-size: 16px;
+        font-weight: 800;
+        color: var(--accent);
+        text-transform: uppercase;
+      }
+
+      .grid-legend {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .legend-item {
+        font-size: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        padding: 6px;
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      #loader {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 20;
+        font-size: 14px;
+        letter-spacing: 2px;
+        pointer-events: none;
+        transition: opacity 0.5s;
+      }
+
+      button {
+        width: 100%;
+        padding: 12px;
+        background: white;
+        color: black;
+        border: none;
+        border-radius: 8px;
+        font-weight: bold;
+        cursor: pointer;
+        margin-top: 10px;
+      }
+      button:hover {
+        background: #ddd;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="loader">INITIALIZING AI...</div>
+    <video id="webcam" autoplay playsinline></video>
+    <div id="canvas-container"></div>
+
+    <div id="ui-layer">
+      <div class="panel">
+        <h1>Active Gesture</h1>
+        <div class="gesture-card">
+          <span class="gesture-icon" id="current-icon">🌌</span>
+          <span class="gesture-name" id="current-gesture">GALAXY</span>
+        </div>
+
+        <h1>Library</h1>
+        <div class="grid-legend">
+          <div class="legend-item"><span>✌️</span> Text</div>
+          <div class="legend-item"><span>☝️</span> Heart</div>
+          <div class="legend-item"><span>✊</span> Cube</div>
+          <div class="legend-item"><span>✋</span> Sphere</div>
+          <div class="legend-item"><span>🤘</span> Star</div>
+          <div class="legend-item"><span>👌</span> Torus</div>
+          <div class="legend-item"><span>🤙</span> DNA</div>
+          <div class="legend-item"><span>👍</span> Diamond</div>
+        </div>
+
+        <button id="fs-btn">FULLSCREEN</button>
+      </div>
+    </div>
+
+    <script type="module">
+      import * as THREE from "https://cdn.skypack.dev/three@0.136.0";
+      import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+      // --- CONFIGURATION ---
+      const CONFIG = {
+        count: 12000, // More particles for complex shapes
+        size: 0.1,
+        lerpSpeed: 0.08,
+        cameraZ: 25,
+        handSensX: 35,
+        handSensY: 25,
+      };
+
+      // --- COLORS (Hex) ---
+      const COLORS = {
+        galaxy: new THREE.Color(0x8800ff), // Purple
+        text: new THREE.Color(0xff00cc), // Pink
+        heart: new THREE.Color(0xff0000), // Red
+        sphere: new THREE.Color(0x00ffff), // Cyan
+        cube: new THREE.Color(0xff8800), // Orange
+        star: new THREE.Color(0xffff00), // Yellow
+        torus: new THREE.Color(0x00ff88), // Green
+        dna: new THREE.Color(0x0088ff), // Blue
+        diamond: new THREE.Color(0xffffff), // White
+      };
+
+      // --- STATE ---
+      const State = {
+        gesture: "none",
+        lastGesture: "none",
+        gestureStableCount: 0,
+        targetPositions: [],
+        currentShapeType: "galaxy",
+        currentColor: COLORS.galaxy,
+
+        // Physics
+        handPos: { x: 0, y: 0 },
+        targetHandPos: { x: 0, y: 0 },
+        shockwave: 0, // Effect trigger
+      };
+
+      // --- GLOBALS ---
+      let scene, camera, renderer, particles, geometry, materials;
+      let handLandmarker, video;
+      const clock = new THREE.Clock();
+
+      // UI
+      const uiIcon = document.getElementById("current-icon");
+      const uiText = document.getElementById("current-gesture");
+
+      // --- INIT ---
+      async function init() {
+        initThree();
+        await initVision();
+        generateShape("galaxy");
+        animate();
+        document.getElementById("loader").style.opacity = 0;
+      }
+
+      // --- THREE.JS ---
+      function initThree() {
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.02);
+
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = CONFIG.cameraZ;
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.getElementById("canvas-container").appendChild(renderer.domElement);
+
+        // Particles
+        geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(CONFIG.count * 3);
+        const randomness = new Float32Array(CONFIG.count);
+        const colors = new Float32Array(CONFIG.count * 3); // For per-particle color
+
+        const color = new THREE.Color();
+        color.setHex(0xffffff);
+
+        for (let i = 0; i < CONFIG.count; i++) {
+          positions[i * 3] = (Math.random() - 0.5) * 50;
+          positions[i * 3 + 1] = (Math.random() - 0.5) * 50;
+          positions[i * 3 + 2] = (Math.random() - 0.5) * 50;
+          randomness[i] = Math.random();
+
+          colors[i * 3] = color.r;
+          colors[i * 3 + 1] = color.g;
+          colors[i * 3 + 2] = color.b;
+        }
+
+        geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute("aRandom", new THREE.BufferAttribute(randomness, 1));
+        geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+          size: CONFIG.size,
+          vertexColors: true, // Enable dynamic coloring
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+
+        particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        window.addEventListener("resize", () => {
+          camera.aspect = window.innerWidth / window.innerHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+      }
+
+      // --- VISION ---
+      async function initVision() {
+        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm");
+        handLandmarker = await HandLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+            delegate: "GPU",
+          },
+          runningMode: "VIDEO",
+          numHands: 1,
+        });
+        video = document.getElementById("webcam");
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        video.srcObject = stream;
+        await new Promise((r) => (video.onloadedmetadata = r));
+        video.play();
+      }
+
+      // --- ADVANCED GESTURE LOGIC ---
+      function processLandmarks(landmarks) {
+        if (!landmarks || landmarks.length === 0) {
+          State.targetHandPos.x = 0;
+          State.targetHandPos.y = 0;
+          return "none";
+        }
+
+        const lm = landmarks[0];
+
+        // 1. Position Tracking
+        const centerX = (1 - lm[9].x - 0.5) * CONFIG.handSensX;
+        const centerY = -(lm[9].y - 0.5) * CONFIG.handSensY;
+        State.targetHandPos.x = centerX;
+        State.targetHandPos.y = centerY;
+
+        // 2. Finger States
+        const isUp = (tip, pip) => lm[tip].y < lm[pip].y;
+        const thumb = lm[4].x < lm[3].x; // Simple check for right hand, might flip for left
+        const index = isUp(8, 6);
+        const middle = isUp(12, 10);
+        const ring = isUp(16, 14);
+        const pinky = isUp(20, 18);
+
+        // Distance Checks
+        const dist = (a, b) => Math.sqrt(Math.pow(lm[a].x - lm[b].x, 2) + Math.pow(lm[a].y - lm[b].y, 2));
+        const pinch = dist(4, 8) < 0.05; // Thumb & Index touching
+
+        // --- DETECT GESTURES ---
+
+        // 🤘 ROCK / STAR (Index & Pinky Up, Middle & Ring Down)
+        if (index && pinky && !middle && !ring) return "rock";
+
+        // 👌 OK / TORUS (Pinch, others up)
+        if (pinch && middle && ring && pinky) return "ok";
+
+        // 🤙 SHAKA / DNA (Thumb & Pinky out, others curled)
+        // Note: Thumb check is hard, let's assume pinky out + index/middle/ring curled
+        if (pinky && !index && !middle && !ring) return "shaka";
+
+        // 👍 THUMB UP / DIAMOND (Thumb up, others curled)
+        // Hard to detect thumb UP specifically via Y. Let's use: All fingers curled except thumb?
+        // Simplified: If ONLY thumb is "extended" relative to palm... tricky.
+        // Alternative: Check if Index, Middle, Ring, Pinky are DOWN.
+        if (!index && !middle && !ring && !pinky) return "fist_or_thumb";
+        // We'll treat Fist and Thumb similar, but let's check Tip Y vs Knuckle Y for thumb
+        if (!index && !middle && !ring && !pinky && lm[4].y < lm[3].y) return "thumb_up";
+        if (!index && !middle && !ring && !pinky) return "fist";
+
+        // ✌️ V-SIGN (Index & Middle)
+        if (index && middle && !ring && !pinky) return "v_sign";
+
+        // ☝️ POINTER (Index only)
+        if (index && !middle && !ring && !pinky) return "point";
+
+        // ✋ OPEN
+        if (index && middle && ring && pinky) return "open";
+
+        return "unknown";
+      }
+
+      // --- SHAPE GENERATION ---
+      function getTextPoints(text) {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        canvas.width = 400;
+        canvas.height = 100;
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, 400, 100);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 60px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, 200, 50);
+        const data = ctx.getImageData(0, 0, 400, 100).data;
+        const points = [];
+        for (let y = 0; y < 100; y += 1) {
+          for (let x = 0; x < 400; x += 1) {
+            if (data[(y * 400 + x) * 4] > 128) {
+              points.push({ x: (x - 200) * 0.1, y: -(y - 50) * 0.1, z: 0 });
+            }
+          }
+        }
+        return points;
+      }
+
+      function generateShape(type) {
+        State.currentShapeType = type;
+        let temp = [];
+        const C = CONFIG.count;
+
+        if (type === "text") temp = getTextPoints("BALIKAN YUK");
+        else if (type === "heart") {
+          for (let i = 0; i < C; i++) {
+            const t = Math.random() * Math.PI * 2;
+            const r = 16 * Math.pow(Math.sin(t), 3);
+            const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+            temp.push({ x: r * 0.4, y: y * 0.4, z: (Math.random() - 0.5) * 4 });
+          }
+        } else if (type === "sphere") {
+          for (let i = 0; i < C; i++) {
+            const t = Math.random() * Math.PI * 2;
+            const p = Math.acos(Math.random() * 2 - 1);
+            const r = 8;
+            temp.push({ x: r * Math.sin(p) * Math.cos(t), y: r * Math.sin(p) * Math.sin(t), z: r * Math.cos(p) });
+          }
+        } else if (type === "cube") {
+          const s = 9;
+          for (let i = 0; i < C; i++) temp.push({ x: (Math.random() - 0.5) * s, y: (Math.random() - 0.5) * s, z: (Math.random() - 0.5) * s });
+        } else if (type === "star") {
+          for (let i = 0; i < C; i++) {
+            const t = Math.random() * Math.PI * 2;
+            const p = Math.random() * Math.PI;
+            // Parametric star-like shape
+            const r = 4 + 4 * Math.pow(Math.sin(t * 5) * Math.sin(p * 5), 2);
+            temp.push({ x: r * Math.sin(p) * Math.cos(t), y: r * Math.sin(p) * Math.sin(t), z: r * Math.cos(p) });
+          }
+        } else if (type === "torus") {
+          for (let i = 0; i < C; i++) {
+            const u = Math.random() * Math.PI * 2;
+            const v = Math.random() * Math.PI * 2;
+            const R = 8;
+            const r = 2.5;
+            temp.push({ x: (R + r * Math.cos(v)) * Math.cos(u), y: (R + r * Math.cos(v)) * Math.sin(u), z: r * Math.sin(v) });
+          }
+        } else if (type === "dna") {
+          for (let i = 0; i < C; i++) {
+            const t = (i / C) * Math.PI * 20; // Loops
+            const r = 4;
+            const offset = i % 2 === 0 ? 0 : Math.PI; // Double strand
+            temp.push({
+              x: Math.cos(t + offset) * r,
+              y: (i / C) * 40 - 20, // Height
+              z: Math.sin(t + offset) * r,
+            });
+          }
+        } else if (type === "diamond") {
+          for (let i = 0; i < C; i++) {
+            const x = (Math.random() - 0.5) * 10;
+            const z = (Math.random() - 0.5) * 10;
+            const y = (1 - (Math.abs(x) + Math.abs(z)) / 5) * 8 * (Math.random() > 0.5 ? 1 : -1);
+            temp.push({ x, y, z });
+          }
+        } else {
+          // Galaxy
+          for (let i = 0; i < C; i++) {
+            const r = Math.pow(Math.random(), 0.5) * 25;
+            const t = Math.random() * Math.PI * 2;
+            const arm = Math.floor(Math.random() * 3) * ((Math.PI * 2) / 3);
+            const curve = r * 0.5;
+            temp.push({
+              x: Math.cos(t + arm + curve) * r,
+              y: (Math.random() - 0.5) * (25 - r) * 0.2, // thinner at edges
+              z: Math.sin(t + arm + curve) * r,
+            });
+          }
+        }
+
+        State.targetPositions = new Float32Array(C * 3);
+        for (let i = 0; i < C; i++) {
+          const p = temp[i % temp.length];
+          State.targetPositions[i * 3] = p.x;
+          State.targetPositions[i * 3 + 1] = p.y;
+          State.targetPositions[i * 3 + 2] = p.z;
+        }
+      }
+
+      // --- ANIMATION ---
+      function animate() {
+        requestAnimationFrame(animate);
+        const time = clock.getElapsedTime();
+
+        // 1. VISION
+        if (handLandmarker && video.readyState >= 2) {
+          const results = handLandmarker.detectForVideo(video, performance.now());
+          const raw = processLandmarks(results.landmarks);
+
+          if (raw === State.lastGesture) State.gestureStableCount++;
+          else State.gestureStableCount = 0;
+          State.lastGesture = raw;
+
+          if (State.gestureStableCount > 4 && raw !== State.gesture) {
+            State.gesture = raw;
+            updateState(raw);
+            State.shockwave = 1.0; // Trigger explosion
+          }
+        }
+
+        // 2. PHYSICS
+        State.handPos.x += (State.targetHandPos.x - State.handPos.x) * 0.1;
+        State.handPos.y += (State.targetHandPos.y - State.handPos.y) * 0.1;
+
+        // Shockwave decay
+        State.shockwave *= 0.92;
+
+        const pos = particles.geometry.attributes.position.array;
+        const colors = particles.geometry.attributes.color.array;
+        const targetColor = State.currentColor;
+
+        for (let i = 0; i < CONFIG.count; i++) {
+          const ix = i * 3;
+          let tx = State.targetPositions[ix];
+          let ty = State.targetPositions[ix + 1];
+          let tz = State.targetPositions[ix + 2];
+
+          // --- SHAPE ANIMATIONS ---
+          const type = State.currentShapeType;
+
+          if (type === "heart") {
+            const beat = 1 + Math.pow(Math.sin(time * 3), 63) * 0.3;
+            tx *= beat;
+            ty *= beat;
+            tz *= beat;
+          } else if (type === "text") ty += Math.sin(time * 3 + tx * 0.5) * 0.3;
+          else if (type === "sphere") {
+            const b = 1 + Math.sin(time + i) * 0.03;
+            tx *= b;
+            ty *= b;
+            tz *= b;
+          } else if (type === "cube") {
+            if (Math.random() > 0.98) {
+              tx += Math.random() - 0.5;
+              ty += Math.random() - 0.5;
+            }
+          } else if (type === "star") {
+            // Spin Logic done in Global Rotation usually, but here:
+            const spin = time * 2;
+            const x = tx;
+            const z = tz;
+            tx = x * Math.cos(spin) - z * Math.sin(spin);
+            tz = x * Math.sin(spin) + z * Math.cos(spin);
+          } else if (type === "torus") {
+            // Radar ring effect
+            const r = Math.sqrt(tx * tx + ty * ty);
+            const wave = Math.sin(r - time * 5) * 0.5;
+            tz += wave;
+          } else if (type === "dna") {
+            // Twist
+            const yNorm = (ty + 20) / 40;
+            const twist = time * 2 + yNorm * 5;
+            const x = tx;
+            const z = tz;
+            tx = x * Math.cos(twist) - z * Math.sin(twist);
+            tz = x * Math.sin(twist) + z * Math.cos(twist);
+          } else if (type === "diamond") {
+            ty += Math.sin(time * 2) * 1; // Float
+          } else {
+            // Galaxy
+            const ang = time * 0.2 + Math.sqrt(tx * tx + tz * tz) * 0.1;
+            const x = tx;
+            const z = tz;
+            tx = x * Math.cos(ang) - z * Math.sin(ang);
+            tz = x * Math.sin(ang) + z * Math.cos(ang);
+          }
+
+          // --- SHOCKWAVE EFFECT ---
+          if (State.shockwave > 0.01) {
+            const dx = (Math.random() - 0.5) * 20 * State.shockwave;
+            const dy = (Math.random() - 0.5) * 20 * State.shockwave;
+            const dz = (Math.random() - 0.5) * 20 * State.shockwave;
+            tx += dx;
+            ty += dy;
+            tz += dz;
+          }
+
+          // --- HAND FOLLOW ---
+          if (type !== "galaxy") {
+            tx += State.handPos.x;
+            ty += State.handPos.y;
+          }
+
+          // --- LERP POSITION ---
+          const speed = type === "galaxy" ? 0.02 : CONFIG.lerpSpeed;
+          pos[ix] += (tx - pos[ix]) * speed;
+          pos[ix + 1] += (ty - pos[ix + 1]) * speed;
+          pos[ix + 2] += (tz - pos[ix + 2]) * speed;
+
+          // --- LERP COLOR ---
+          colors[ix] += (targetColor.r - colors[ix]) * 0.05;
+          colors[ix + 1] += (targetColor.g - colors[ix + 1]) * 0.05;
+          colors[ix + 2] += (targetColor.b - colors[ix + 2]) * 0.05;
+        }
+
+        particles.geometry.attributes.position.needsUpdate = true;
+        particles.geometry.attributes.color.needsUpdate = true;
+
+        // Global Tilt
+        if (State.currentShapeType !== "galaxy") {
+          particles.rotation.z = State.handPos.x * -0.015;
+          particles.rotation.y = 0;
+        } else {
+          particles.rotation.z = 0;
+          particles.rotation.x = 0.5; // Tilted galaxy
+        }
+
+        renderer.render(scene, camera);
+      }
+
+      function updateState(gesture) {
+        let shape = "galaxy";
+        let color = COLORS.galaxy;
+        let icon = "🌌";
+        let name = "GALAXY";
+
+        if (gesture === "v_sign") {
+          shape = "text";
+          color = COLORS.text;
+          icon = "✌️";
+          name = "BALIKAN YUK";
+        } else if (gesture === "point") {
+          shape = "heart";
+          color = COLORS.heart;
+          icon = "☝️";
+          name = "HEART";
+        } else if (gesture === "fist") {
+          shape = "cube";
+          color = COLORS.cube;
+          icon = "✊";
+          name = "CUBE";
+        } else if (gesture === "open") {
+          shape = "sphere";
+          color = COLORS.sphere;
+          icon = "✋";
+          name = "SPHERE";
+        } else if (gesture === "rock") {
+          shape = "star";
+          color = COLORS.star;
+          icon = "🤘";
+          name = "ROCK STAR";
+        } else if (gesture === "ok") {
+          shape = "torus";
+          color = COLORS.torus;
+          icon = "👌";
+          name = "PORTAL";
+        } else if (gesture === "shaka") {
+          shape = "dna";
+          color = COLORS.dna;
+          icon = "🤙";
+          name = "DNA";
+        } else if (gesture === "thumb_up") {
+          shape = "diamond";
+          color = COLORS.diamond;
+          icon = "👍";
+          name = "DIAMOND";
+        }
+
+        uiIcon.innerText = icon;
+        uiText.innerText = name;
+        uiText.style.color = "#" + color.getHexString();
+
+        State.currentColor = color;
+        generateShape(shape);
+      }
+
+      document.getElementById("fs-btn").addEventListener("click", () => {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+        else document.exitFullscreen();
+      });
+
+      init();
+    </script>
+  </body>
+</html>
